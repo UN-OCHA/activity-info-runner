@@ -7,7 +7,7 @@ from temporalio import workflow
 from api import ActivityInfoClient
 from api.models import FormFields
 from scripts.models import ScriptBoundary, SchemaSnapshot
-from scripts.script import AIRScript, AIRScriptExecutionResult
+from scripts.script import AIRScript, AIRScriptExecutionResult, AIRScriptExecutionParameters
 
 
 # ------ Models ------
@@ -84,9 +84,9 @@ class OperationCalculationFormulas(AIRScript):
                             for record in target_form.records:
                                 val = await self.evaluate_expression(field_config.formula, record, client)
                                 record[form_field.label] = val
-                                
+
         return materialized_boundary
 
     @workflow.run
-    async def execute(self, database_ids: List[str]) -> AIRScriptExecutionResult:
-        return await super().execute(database_ids)
+    async def execute(self, parameters: AIRScriptExecutionParameters) -> AIRScriptExecutionResult:
+        return await super().execute(parameters)

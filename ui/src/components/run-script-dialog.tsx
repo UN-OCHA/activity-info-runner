@@ -5,6 +5,7 @@ import {
   DialogFooter,
   FormGroup,
   MenuItem,
+  SwitchCard,
 } from "@blueprintjs/core";
 import { Select } from "@blueprintjs/select";
 import { useMutation, useQuery } from "@tanstack/react-query";
@@ -15,6 +16,7 @@ export default function RunScriptDialog() {
   const [open, setOpen] = useState(false);
   const [databaseId, setDatabaseId] = useState<string | undefined>(undefined);
   const [scriptName, setScriptName] = useState<string | undefined>(undefined);
+  const [dryRun, setDryRun] = useState<boolean>(false);
   const { data } = useQuery({
     queryKey: ["entities"],
     queryFn: async () => {
@@ -35,7 +37,7 @@ export default function RunScriptDialog() {
   const { mutate } = useMutation({
     mutationFn: async () =>
       await fetch(
-        `${API_BASE}/workflows/${scriptName}?database_id=${effectiveDatabaseId}`,
+        `${API_BASE}/workflows/${scriptName}?database_id=${effectiveDatabaseId}&dry_run=${dryRun}`,
         {
           method: "POST",
         },
@@ -46,6 +48,8 @@ export default function RunScriptDialog() {
         queryKey: ["workflows"],
       });
       setScriptName(undefined);
+      setDryRun(false);
+      setDatabaseId(undefined);
       toaster.show({
         message: "Script started successfully",
         intent: "success",
@@ -107,6 +111,15 @@ export default function RunScriptDialog() {
               onItemSelect={(item) => {
                 setDatabaseId(item.databaseId);
               }}
+              itemPredicate={(query, database, _index, exactMatch) => {
+                const normalizedLabel = database.label.toLowerCase();
+                const normalizedQuery = query.toLowerCase();
+                if (exactMatch) {
+                  return normalizedLabel === normalizedQuery;
+                } else {
+                  return normalizedLabel.includes(normalizedQuery)
+                }
+              }}
             >
               <Button
                 text={
@@ -160,11 +173,19 @@ export default function RunScriptDialog() {
               </Select>
             </FormGroup>
           )}
+          <FormGroup label="Side-effects">
+            <SwitchCard
+              checked={dryRun}
+              onChange={(e) => setDryRun(e.currentTarget.checked)}
+            >
+              Skip apply after changeset calculation
+            </SwitchCard>
+          </FormGroup>
         </DialogBody>
         <DialogFooter
           actions={[
-            <Button text="Cancel" onClick={() => setOpen(false)} />,
-            <Button
+            <Button key="cancel" text="Cancel" onClick={() => setOpen(false)} />,
+            <Button key="submit"
               icon="play"
               text="Submit"
               intent="primary"

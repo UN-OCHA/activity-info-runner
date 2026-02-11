@@ -1,9 +1,9 @@
 from enum import Enum
-from typing import Dict, Any, Union, Optional, List, Literal
+from typing import Dict, Any, Union, Optional, List, Literal, Annotated
 
 from pydantic import BaseModel, Field
 
-from scripts.dtos import SchemaFieldDTO
+from scripts.dtos import SchemaFieldDTO, DatabaseTreeResourceType
 
 
 # ------ BOUNDARIES ------
@@ -41,6 +41,25 @@ class FieldBoundary(BaseModel):
         return cls(identifier=pattern, identifier_type=FieldIdentifierType.label, identifier_is_regex=is_regex)
 
 
+class FolderIdentifierType(str, Enum):
+    id = 'id'
+    label = 'label'
+
+
+class FolderBoundary(BaseModel):
+    identifier: str
+    identifier_type: FolderIdentifierType
+    identifier_is_regex: bool = False
+
+    @classmethod
+    def id(cls, pattern: str) -> "FolderBoundary":
+        return cls(identifier=pattern, identifier_type=FolderIdentifierType.id)
+
+    @classmethod
+    def label(cls, pattern: str, is_regex: bool = False) -> "FolderBoundary":
+        return cls(identifier=pattern, identifier_type=FolderIdentifierType.label, identifier_is_regex=is_regex)
+
+
 class FormIdentifierType(str, Enum):
     id = 'id'
     label = 'label'
@@ -52,6 +71,7 @@ class FormBoundary(BaseModel):
     identifier_is_regex: bool = False
     field_boundaries: List[FieldBoundary] = Field(default_factory=list)
     record_boundaries: List[RecordBoundary] = Field(default_factory=list)
+    exclude_folder_boundaries: List[FolderBoundary] = Field(default_factory=list)
 
     @classmethod
     def label(cls, pattern: str, is_regex: bool = False) -> "FormBoundary":
@@ -83,11 +103,13 @@ class DatabaseBoundary(BaseModel):
     form_boundaries: List[FormBoundary]
 
     @classmethod
-    def id(cls, identifier: str, forms: List[FormBoundary] = None) -> "DatabaseBoundary":
+    def id(cls, identifier: str, forms=None) -> "DatabaseBoundary":
+        if forms is None:
+            forms = []
         return cls(
             identifier=identifier,
             identifier_type=DatabaseIdentifierType.id,
-            form_boundaries=forms or []
+            form_boundaries=forms
         )
 
 
@@ -115,7 +137,7 @@ class ScriptBoundaryBuilder:
         self._db_ids.extend(ids)
         return self
 
-    def form(self, label_regex: str = None, id_regex: str = None) -> "FormBoundaryBuilder":
+    def form(self, label_regex: Optional[str] = None, id_regex: Optional[str] = None) -> "FormBoundaryBuilder":
         return FormBoundaryBuilder(self, label_regex, id_regex)
 
     def _add_form(self, form: FormBoundary):
@@ -126,25 +148,34 @@ class ScriptBoundaryBuilder:
 
 
 class FormBoundaryBuilder:
-    def __init__(self, parent: ScriptBoundaryBuilder, label_regex: str = None, id_regex: str = None):
+    def __init__(self, parent: ScriptBoundaryBuilder, label_regex: Optional[str] = None,
+                 id_regex: Optional[str] = None):
         self.parent = parent
         if label_regex:
             self.boundary = FormBoundary.label(label_regex, is_regex=True)
         elif id_regex:
-            self.boundary = FormBoundary.id(id_regex) # ID usually exact, but let's stick to existing factory
+            self.boundary = FormBoundary.id(id_regex)  # ID usually exact, but let's stick to existing factory
         else:
-             raise ValueError("Must provide label_regex or id_regex")
+            raise ValueError("Must provide label_regex or id_regex")
 
     def with_all_records(self) -> "FormBoundaryBuilder":
         self.boundary.with_all_records()
         return self
 
-    def with_fields(self, code_regex: str = None) -> "FormBoundaryBuilder":
+    def with_fields(self, code_regex: Optional[str] = None) -> "FormBoundaryBuilder":
         if code_regex:
             self.boundary.with_fields(FieldBoundary.code(code_regex, is_regex=True))
         return self
 
-    def form(self, label_regex: str = None, id_regex: str = None) -> "FormBoundaryBuilder":
+    def exclude_folder(self, folder_id: Optional[str] = None,
+                       label_regex: Optional[str] = None) -> "FormBoundaryBuilder":
+        if folder_id:
+            self.boundary.exclude_folder_boundaries.append(FolderBoundary.id(folder_id))
+        if label_regex:
+            self.boundary.exclude_folder_boundaries.append(FolderBoundary.label(label_regex, is_regex=True))
+        return self
+
+    def form(self, label_regex: Optional[str] = None, id_regex: Optional[str] = None) -> "FormBoundaryBuilder":
         """Chains to a new form, effectively 'closing' the current one."""
         self.parent._add_form(self.boundary)
         return self.parent.form(label_regex, id_regex)
@@ -160,6 +191,7 @@ class FormBoundaryBuilder:
 class FormSchema(BaseModel):
     id: str
     databaseId: str
+    parentId: Optional[str] = None
     label: str
     fields: List[SchemaFieldDTO]
     records: List[Dict[str, Any]]
@@ -167,31 +199,46 @@ class FormSchema(BaseModel):
     def __hash__(self):
         return hash(self.id)
 
-    def find_field(self, code_pattern: str = None, label_pattern: str = None, is_regex: bool = False) -> Optional[SchemaFieldDTO]:
+    def find_field(self, code_pattern: Optional[str] = None, label_pattern: Optional[str] = None,
+                   is_regex: bool = False) -> Optional[
+        SchemaFieldDTO]:
         """Finds a single field matching the criteria."""
         return next(self._filter_fields(code_pattern, label_pattern, is_regex), None)
 
-    def select_fields(self, code_pattern: str = None, label_pattern: str = None, is_regex: bool = False) -> List[SchemaFieldDTO]:
+    def select_fields(self, code_pattern: Optional[str] = None, label_pattern: Optional[str] = None,
+                      is_regex: bool = False) -> List[
+        SchemaFieldDTO]:
         """Returns all fields matching the criteria."""
         return list(self._filter_fields(code_pattern, label_pattern, is_regex))
 
-    def _filter_fields(self, code_pattern: str, label_pattern: str, is_regex: bool):
+    def _filter_fields(self, code_pattern: Optional[str], label_pattern: Optional[str], is_regex: bool):
         import re
         for field in self.fields:
-            if code_pattern:
+            if code_pattern and field.code:
                 if is_regex:
                     if not re.search(code_pattern, field.code): continue
                 elif field.code != code_pattern and not field.code.startswith(code_pattern):
                     # Defaulting to strict match for non-regex unless context implies otherwise, but given the user's previous code used startswith,
                     # let's be flexible or strict. Strict is safer for libraries.
                     if field.code != code_pattern: continue
-            
+
             if label_pattern:
                 if is_regex:
                     if not re.search(label_pattern, field.label): continue
-                elif field.label != label_pattern: continue
-            
+                elif field.label != label_pattern:
+                    continue
+
             yield field
+
+
+class FolderSchema(BaseModel):
+    id: str
+    databaseId: str
+    parentId: Optional[str] = None
+    label: str
+
+    def __hash__(self):
+        return hash(self.id)
 
 
 class DatabaseSchema(BaseModel):
@@ -199,29 +246,36 @@ class DatabaseSchema(BaseModel):
     label: str
     description: str
     forms: List[FormSchema]
+    folders: List[FolderSchema] = Field(default_factory=list)
 
     def __hash__(self):
         return hash(self.label) + hash(self.description)
 
-    def find_form(self, id_pattern: str = None, label_pattern: str = None, is_regex: bool = False) -> Optional[FormSchema]:
-         return next(self._filter_forms(id_pattern, label_pattern, is_regex), None)
+    def find_form(self, id_pattern: Optional[str] = None, label_pattern: Optional[str] = None,
+                  is_regex: bool = False) -> Optional[
+        FormSchema]:
+        return next(self._filter_forms(id_pattern, label_pattern, is_regex), None)
 
-    def select_forms(self, id_pattern: str = None, label_pattern: str = None, is_regex: bool = False) -> List[FormSchema]:
+    def select_forms(self, id_pattern: Optional[str] = None, label_pattern: Optional[str] = None,
+                     is_regex: bool = False) -> List[
+        FormSchema]:
         return list(self._filter_forms(id_pattern, label_pattern, is_regex))
 
-    def _filter_forms(self, id_pattern: str, label_pattern: str, is_regex: bool):
+    def _filter_forms(self, id_pattern: Optional[str], label_pattern: Optional[str], is_regex: bool):
         import re
         for form in self.forms:
             if id_pattern:
                 if is_regex:
                     if not re.search(id_pattern, form.id): continue
-                elif form.id != id_pattern: continue
-            
+                elif form.id != id_pattern:
+                    continue
+
             if label_pattern:
                 if is_regex:
                     if not re.search(label_pattern, form.label): continue
-                elif form.label != label_pattern: continue
-            
+                elif form.label != label_pattern:
+                    continue
+
             yield form
 
 
@@ -247,7 +301,6 @@ class RecordBase(ActionBase):
 
 class RecordDeleteAction(RecordBase):
     TYPE: Literal["DELETE"] = "DELETE"
-    pass
 
 
 class RecordUpdateAction(RecordBase):
@@ -262,7 +315,7 @@ class RecordCreateAction(RecordBase):
     fields: Dict[str, Any]
 
 
-RecordAction = Union[RecordCreateAction, RecordUpdateAction, RecordDeleteAction]
+RecordAction = Annotated[Union[RecordCreateAction, RecordUpdateAction, RecordDeleteAction], Field(discriminator="TYPE")]
 
 
 # ------ FIELD ACTIONS ------
@@ -287,32 +340,34 @@ class FieldCreateAction(FieldBase, SchemaFieldDTO):
     TYPE: Literal["CREATE"] = "CREATE"
 
 
-FieldAction = Union[FieldCreateAction, FieldUpdateAction, FieldDeleteAction]
+FieldAction = Annotated[Union[FieldCreateAction, FieldUpdateAction, FieldDeleteAction], Field(discriminator="TYPE")]
 
 
-# ------ FORM ACTIONS ------
+# ------ RESOURCE ACTIONS ------
 
-class FormBase(ActionBase):
-    form_id: str
+class ResourceBase(ActionBase):
+    resource_id: str
+    parent_id: Optional[str] = None
     database_id: str
+    resource_type: DatabaseTreeResourceType
 
 
-class FormDeleteAction(FormBase):
+class ResourceDeleteAction(ResourceBase):
     TYPE: Literal["DELETE"] = "DELETE"
 
 
-class FormUpdateAction(FormBase):
-    TYPE: Literal["DELETE"] = "UPDATE"
+class ResourceUpdateAction(ResourceBase):
+    TYPE: Literal["UPDATE"] = "UPDATE"
     old_label: str
     new_label: str
 
 
-class FormCreateAction(FormBase):
+class ResourceCreateAction(ResourceBase):
     TYPE: Literal["CREATE"] = "CREATE"
     label: str
 
 
-FormAction = Union[FormCreateAction, FormUpdateAction, FormDeleteAction]
+ResourceAction = Annotated[Union[ResourceCreateAction, ResourceUpdateAction, ResourceDeleteAction], Field(discriminator="TYPE")]
 
 
 # ------ DATABASE ACTIONS ------
@@ -337,7 +392,7 @@ class DatabaseCreateAction(DatabaseBase):
     description: str
 
 
-DatabaseAction = Union[DatabaseCreateAction, DatabaseUpdateAction, DatabaseDeleteAction]
+DatabaseAction = Annotated[Union[DatabaseCreateAction, DatabaseUpdateAction, DatabaseDeleteAction], Field(discriminator="TYPE")]
 
 
 # ------ Changeset ------
@@ -345,7 +400,7 @@ DatabaseAction = Union[DatabaseCreateAction, DatabaseUpdateAction, DatabaseDelet
 class Changeset(BaseModel):
     record_actions: List[RecordAction] = Field(default_factory=list)
     field_actions: List[FieldAction] = Field(default_factory=list)
-    form_actions: List[FormAction] = Field(default_factory=list)
+    resource_actions: List[ResourceAction] = Field(default_factory=list)
     database_actions: List[DatabaseAction] = Field(default_factory=list)
 
     def __add__(self, other: "Changeset") -> "Changeset":
@@ -354,35 +409,36 @@ class Changeset(BaseModel):
         return Changeset(
             record_actions=self.record_actions + other.record_actions,
             field_actions=self.field_actions + other.field_actions,
-            form_actions=self.form_actions + other.form_actions,
+            resource_actions=self.resource_actions + other.resource_actions,
             database_actions=self.database_actions + other.database_actions,
         )
 
     def as_tuple(self):
-        return self.record_actions, self.field_actions, self.form_actions, self.database_actions
+        return self.record_actions, self.field_actions, self.resource_actions, self.database_actions
 
     @classmethod
     def from_tuple(cls, t):
-        return cls(record_actions=t[0], field_actions=t[1], form_actions=t[2], database_actions=t[3])
+        return cls(record_actions=t[0], field_actions=t[1], resource_actions=t[2], database_actions=t[3])
 
     @classmethod
     def from_record_actions(cls, a: List[RecordAction]):
-        return cls(record_actions=a, field_actions=[], form_actions=[], database_actions=[])
+        return cls(record_actions=a, field_actions=[], resource_actions=[], database_actions=[])
 
     @classmethod
     def from_field_actions(cls, a: List[FieldAction]):
-        return cls(record_actions=[], field_actions=a, form_actions=[], database_actions=[])
+        return cls(record_actions=[], field_actions=a, resource_actions=[], database_actions=[])
 
     @classmethod
-    def from_form_actions(cls, a: List[FormAction]):
-        return cls(record_actions=[], field_actions=[], form_actions=a, database_actions=[])
+    def from_resource_actions(cls, a: List[ResourceAction]):
+        return cls(record_actions=[], field_actions=[], resource_actions=a, database_actions=[])
 
     @classmethod
     def from_database_actions(cls, a: List[DatabaseAction]):
-        return cls(record_actions=[], field_actions=[], form_actions=[], database_actions=a)
+        return cls(record_actions=[], field_actions=[], resource_actions=[], database_actions=a)
 
     def __len__(self) -> int:
-        return len(self.record_actions) + len(self.field_actions) + len(self.form_actions) + len(self.database_actions)
+        return len(self.record_actions) + len(self.field_actions) + len(self.resource_actions) + len(
+            self.database_actions)
 
     def to_dict(self) -> Dict[str, Any]:
         """Convert changeset to dict using aliases for compatibility with ActivityInfo API and correct serialization."""

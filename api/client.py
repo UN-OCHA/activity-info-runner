@@ -1,5 +1,6 @@
 # client.py
 import asyncio
+import logging
 
 from temporalio import workflow
 
@@ -31,6 +32,28 @@ DEFAULT_HEADERS = {
     "Accept": "application/json",
 }
 
+logger = logging.getLogger("httpx_full")
+
+
+async def log_request(request: httpx.Request):
+    body = request.content.decode() if request.content else None
+    logger.info(f"Request: {request.method} {request.url}")
+    logger.info(f"Request headers: {request.headers}")
+    logger.info(f"Request body: {body}")
+
+
+async def log_response(response: httpx.Response):
+    request = response.request
+    logger.info(f"Response: {request.method} {request.url} -> {response.status_code}")
+    logger.info(f"Response headers: {response.headers}")
+
+    # This reads the body safely
+    content = await response.aread()
+    try:
+        logger.info(f"Response body: {content.decode('utf-8', errors='replace')}")
+    except Exception:
+        logger.info(f"Response body (binary): {content!r}")
+
 
 class ActivityInfoHTTPClient:
     def __init__(
@@ -53,6 +76,10 @@ class ActivityInfoHTTPClient:
             base_url=base_url,
             headers=headers,
             timeout=timeout,
+            event_hooks={
+                "request": [log_request],
+                "response": [log_response],
+            }
         )
 
     async def request(

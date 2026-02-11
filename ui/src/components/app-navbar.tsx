@@ -11,8 +11,13 @@ import { useLocation, useNavigate } from "slim-react-router";
 import RunScriptDialog from "./run-script-dialog";
 import UserMenu from "./user-menu";
 import WorkerStatusIndicator from "./worker-status";
+import type {ReactNode} from "react";
 
-export default function AppNavbar() {
+interface AppNavbarProps {
+  action?: ReactNode;
+}
+
+export default function AppNavbar({ action }: AppNavbarProps) {
   const { pathname } = useLocation();
   const navigate = useNavigate();
   return (
@@ -33,20 +38,19 @@ export default function AppNavbar() {
             active={pathname == "/"}
             onClick={() => navigate("/")}
           />
-          {/* <Button
-            disabled
+          <Button
             variant="minimal"
-            icon="graph"
-            text="Database graph"
-            active={pathname == "/graph"}
-            onClick={() => navigate("/graph")}
-          /> */}
+            icon="camera"
+            text="Database snapshots"
+            active={pathname == "/snapshots"}
+            onClick={() => navigate("/snapshots")}
+          />
         </div>
       </NavbarGroup>
       <NavbarGroup align={Alignment.END}>
         <WorkerStatusIndicator />
         <NavbarDivider />
-        <RunScriptDialog />
+        {action ?? <RunScriptDialog />}
         <NavbarDivider />
         <UserMenu />
       </NavbarGroup>

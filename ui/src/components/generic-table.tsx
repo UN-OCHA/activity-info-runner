@@ -87,7 +87,7 @@ export default function GenericTable<T>({
           />
         </div>
       )}
-      <div className="flex-1 min-h-0 overflow-y-auto pb-8">
+      <div className="flex-1 min-h-0 overflow-y-auto">
         <HTMLTable bordered compact striped className="w-full">
           <thead className="sticky top-0 bg-white z-10">
             {table.getHeaderGroups().map((hg) => (

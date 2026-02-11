@@ -6,8 +6,15 @@ from pydantic import BaseModel, Field, field_validator
 
 class DatabaseTreeResourceType(StrEnum):
     FORM = "FORM"
+    FOLDER = "FOLDER"
     # We do not care about other resource types for our purposes
     OTHER = auto()
+
+
+class DatabaseTreeResourceVisibility(StrEnum):
+    PUBLIC = "PUBLIC"
+    PRIVATE = "PRIVATE"
+    REFERENCE = "REFERENCE"
 
 
 class FieldType(StrEnum):
@@ -70,8 +77,8 @@ class FieldTypeParametersUpdateDTO(BaseModel):
 
 class SchemaFieldDTO(BaseModel):
     model_config = {"populate_by_name": True}
-    id: Optional[str] = Field(default=None, alias="id")
-    code: Optional[str] = Field(default=None, alias="code")
+    id: str = Field(alias="id")
+    code: str = Field(alias="code")
     label: str = Field(alias="label")
     relevance_condition: Optional[str] = Field(default=None, alias="relevanceCondition")
     validation_condition: Optional[str] = Field(default=None, alias="validationCondition")
@@ -81,6 +88,7 @@ class SchemaFieldDTO(BaseModel):
     key: Optional[bool] = Field(default=False, alias="key")
     type: str = Field(alias="type")
     type_parameters: Optional[FieldTypeParametersUpdateDTO] = Field(default=None, alias="typeParameters")
+    elements: List["SchemaFieldDTO"] = Field(default_factory=list, alias="elements")
 
     @field_validator("type", mode="before")
     @classmethod
@@ -126,7 +134,7 @@ class RecordUpdateDTO(BaseModel):
     form_id: str = Field(alias="formId")
     record_id: str = Field(alias="recordId")
     parent_record_id: Optional[str] = Field(default=None, alias="parentRecordId")
-    deleted: bool = Field(default=False, alias="deleted")
+    deleted: Optional[bool] = Field(default=None, alias="deleted")
     fields: Dict[str, Any] = Field(alias="fields")
 
     model_config = {

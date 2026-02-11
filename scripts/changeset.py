@@ -1,15 +1,15 @@
 import logging
-from typing import List, Tuple, Iterable, TypeVar, Callable, Dict, Any, Union
+from typing import List, Tuple, Iterable, TypeVar, Callable, Dict, Any, Union, Optional, Set
 
 from pydantic import BaseModel, Field
 from temporalio import activity
 
-from blob_store import BlobRef, load_blob
-from scripts.dtos import SchemaFieldDTO
-from scripts.models import Changeset, RecordAction, FieldAction, FormAction, DatabaseAction, SchemaSnapshot, \
-    DatabaseDeleteAction, DatabaseCreateAction, DatabaseUpdateAction, FormSchema, FormDeleteAction, FormCreateAction, \
-    FormUpdateAction, FieldDeleteAction, FieldCreateAction, FieldUpdateAction, RecordDeleteAction, RecordCreateAction, \
-    RecordUpdateAction
+from blob_store import BlobRef, load_blob, save_blob
+from scripts.dtos import SchemaFieldDTO, DatabaseTreeResourceType
+from scripts.models import Changeset, RecordAction, FieldAction, DatabaseAction, SchemaSnapshot, \
+    DatabaseDeleteAction, DatabaseCreateAction, DatabaseUpdateAction, FormSchema, FolderSchema, FieldDeleteAction, FieldCreateAction, \
+    FieldUpdateAction, RecordDeleteAction, RecordCreateAction, RecordUpdateAction, ResourceAction, ResourceDeleteAction, \
+    ResourceCreateAction, ResourceUpdateAction
 
 ORIGIN = "generate_changeset"
 
@@ -24,9 +24,8 @@ class RecordDTO(BaseModel):
 
 
 @activity.defn
-async def generate_changeset(materialized_boundary: Union[SchemaSnapshot, BlobRef],
-                             desired_schema: Union[SchemaSnapshot, BlobRef]) -> Tuple[
-    Changeset, List[str]]:
+async def generate_changeset(materialized_boundary: Union[BlobRef, SchemaSnapshot],
+                             desired_schema: Union[BlobRef, SchemaSnapshot]) -> BlobRef:
     """
     aka Gen2 Generic Script
     Temporal Activity: Compares the materialized state against the desired state to produce a changeset.
@@ -37,42 +36,57 @@ async def generate_changeset(materialized_boundary: Union[SchemaSnapshot, BlobRe
     reconcile the two states.
 
     Args:
-        materialized_boundary: The current state of resources in ActivityInfo.
-        desired_schema: The target state defined by the user script.
+        materialized_boundary (via BlobRef): The current state of resources in ActivityInfo.
+        desired_schema (via BlobRef): The target state defined by the user script.
 
     Returns:
-        A tuple containing:
-        1. Changeset: The collection of actions required to synchronize the states.
-        2. List[str]: A list of warning messages generated during the diff process.
+        A Changeset (via BlobRef): The collection of actions required to synchronize the states.
     """
     logging.info(f"Generating changeset")
-    materialized_boundary = await load_blob(materialized_boundary)
-    desired_schema = await load_blob(desired_schema)
+    materialized_boundary_data = await load_blob(materialized_boundary)
+    desired_schema_data = await load_blob(desired_schema)
+
+    if isinstance(materialized_boundary_data, dict):
+        materialized_boundary = SchemaSnapshot.model_validate(materialized_boundary_data)
+    else:
+        materialized_boundary = materialized_boundary_data
+    if isinstance(desired_schema_data, dict):
+        desired_schema = SchemaSnapshot.model_validate(desired_schema_data)
+    else:
+        desired_schema = desired_schema_data
+
+    assert isinstance(materialized_boundary, SchemaSnapshot)
+    assert isinstance(desired_schema, SchemaSnapshot)
+
     all_db_actions: List[DatabaseAction] = []
-    all_form_actions: List[FormAction] = []
+    all_resource_actions: List[ResourceAction] = []
     all_field_actions: List[FieldAction] = []
     all_record_actions: List[RecordAction] = []
-    warnings: List[str] = []
 
-    db_matches, db_deletes, db_creates, db_warnings = match_resources(
+    db_matches, db_deletes, db_creates = match_resources(
         current=materialized_boundary.databases,
         desired=desired_schema.databases,
         id_getter=lambda d: d.databaseId,
         fallback_key=lambda d: d.label,
     )
-    warnings.extend(db_warnings)
     for db in db_deletes:
         all_db_actions.append(DatabaseDeleteAction(origin=ORIGIN, database_id=db.databaseId))
     for db in db_creates:
         all_db_actions.append(DatabaseCreateAction(
             origin=ORIGIN,
-            database_id="",
+            database_id=db.databaseId,
             label=db.label,
             description=db.description
         ))
-        # Important: We cannot recurse into "Creates" yet because the Parent DB
-        # doesn't exist. Typically, we create the DB first, then run a second pass.
-        # For now, we assume we skip children of new DBs until the next run.
+        r_actions, r_field_actions, r_record_actions = await generate_resource_changes(
+            db.databaseId,
+            [], [],
+            db.forms, db.folders
+        )
+        all_resource_actions.extend(r_actions)
+        all_field_actions.extend(r_field_actions)
+        all_record_actions.extend(r_record_actions)
+
     for current_db, desired_db in db_matches:
         if (current_db.label != desired_db.label or
                 current_db.description != desired_db.description):
@@ -82,76 +96,119 @@ async def generate_changeset(materialized_boundary: Union[SchemaSnapshot, BlobRe
                 old_database=current_db,
                 new_database=desired_db,
             ))
-        f_actions, f_field_actions, f_record_actions, f_warnings = await generate_form_changes(
+        r_actions, r_field_actions, r_record_actions = await generate_resource_changes(
             current_db.databaseId,
-            current_db.forms,
-            desired_db.forms
+            current_db.forms, current_db.folders,
+            desired_db.forms, desired_db.folders
         )
-        all_form_actions.extend(f_actions)
-        all_field_actions.extend(f_field_actions)
-        all_record_actions.extend(f_record_actions)
-        warnings.extend(f_warnings)
-    return Changeset(
+        all_resource_actions.extend(r_actions)
+        all_field_actions.extend(r_field_actions)
+        all_record_actions.extend(r_record_actions)
+
+    changeset = Changeset(
         record_actions=all_record_actions,
         field_actions=all_field_actions,
-        form_actions=all_form_actions,
+        resource_actions=all_resource_actions,
         database_actions=all_db_actions
-    ), warnings
+    )
+    logging.info(f"Generated changeset object record_actions count: {len(changeset.record_actions)}")
+    return await save_blob(changeset)
 
 
-async def generate_form_changes(
+async def generate_resource_changes(
         database_id: str,
         current_forms: List[FormSchema],
-        desired_forms: List[FormSchema]
-) -> Tuple[List[FormAction], List[FieldAction], List[RecordAction], List[str]]:
+        current_folders: List[FolderSchema],
+        desired_forms: List[FormSchema],
+        desired_folders: List[FolderSchema]
+) -> Tuple[List[ResourceAction], List[FieldAction], List[RecordAction]]:
     """
-    Calculates the diff for Forms within a specific Database.
-
-    Args:
-        database_id: The ID of the database being processed.
-        current_forms: List of existing forms in the database.
-        desired_forms: List of desired forms for the database.
-
-    Returns:
-        Tuple[List[FormAction], List[FieldAction], List[RecordAction], List[str]]:
-        A tuple containing lists of form actions, field actions, record actions, and warnings.
+    Calculates the diff for Forms and Folders within a specific Database.
     """
-    f_actions: List[FormAction] = []
+    from scripts.models import ResourceDeleteAction, ResourceCreateAction, ResourceUpdateAction
+    from scripts.dtos import DatabaseTreeResourceType
+    
+    r_actions: List[ResourceAction] = []
     field_actions: List[FieldAction] = []
     record_actions: List[RecordAction] = []
-    warnings: List[str] = []
 
-    matches, deletes, creates, w = match_resources(
+    # -- Handle Folders --
+    folder_matches, folder_deletes, folder_creates = match_resources(
+        current=current_folders,
+        desired=desired_folders,
+        id_getter=lambda f: f.id,
+        fallback_key=lambda f: f.label,
+    )
+    for folder in folder_deletes:
+        r_actions.append(ResourceDeleteAction(origin=ORIGIN, resource_id=folder.id, database_id=database_id, parent_id=folder.parentId, resource_type=DatabaseTreeResourceType.FOLDER))
+    for folder in folder_creates:
+        r_actions.append(ResourceCreateAction(origin=ORIGIN, resource_id=folder.id, label=folder.label, database_id=database_id, parent_id=folder.parentId, resource_type=DatabaseTreeResourceType.FOLDER))
+    for current_folder, desired_folder in folder_matches:
+        if current_folder.label != desired_folder.label or current_folder.parentId != desired_folder.parentId:
+            r_actions.append(ResourceUpdateAction(
+                origin=ORIGIN,
+                resource_id=current_folder.id,
+                database_id=database_id,
+                old_label=current_folder.label,
+                new_label=desired_folder.label,
+                parent_id=desired_folder.parentId,
+                resource_type=DatabaseTreeResourceType.FOLDER
+            ))
+
+    # -- Handle Forms --
+    form_matches, form_deletes, form_creates = match_resources(
         current=current_forms,
         desired=desired_forms,
         id_getter=lambda f: f.id,
         fallback_key=lambda f: f.label,
     )
-    warnings.extend(w)
-    for form in deletes:
-        f_actions.append(FormDeleteAction(origin=ORIGIN, form_id=form.id, database_id=form.databaseId))
-    for form in creates:
-        f_actions.append(FormCreateAction(origin=ORIGIN, form_id="", label=form.label, database_id=form.databaseId))
-    for current_f, desired_f in matches:
-        if current_f.label != desired_f.label:
-            f_actions.append(FormUpdateAction(
+    for form in form_deletes:
+        r_actions.append(ResourceDeleteAction(origin=ORIGIN, resource_id=form.id, database_id=form.databaseId, parent_id=form.parentId, resource_type=DatabaseTreeResourceType.FORM))
+    for form in form_creates:
+        r_actions.append(ResourceCreateAction(origin=ORIGIN, resource_id=form.id, label=form.label, database_id=form.databaseId, parent_id=form.parentId, resource_type=DatabaseTreeResourceType.FORM))
+        field_actions.extend(generate_field_changes(database_id, form.id, [], form.fields))
+        
+        # Identify read-only fields from the schema to avoid including them in creates
+        # Use 'form' (which is the desired form) instead of 'form_creates'
+        read_only_codes = set(f.code for f in form.fields if f.type in ('calculated', 'serial'))
+        
+        record_actions.extend(generate_record_changes(
+            form_id=form.id,
+            current_records=[],
+            desired_records=form.records,
+            fields_to_ignore=read_only_codes
+        ))
+
+    for current_form, desired_form in form_matches:
+        if current_form.label != desired_form.label or current_form.parentId != desired_form.parentId:
+            r_actions.append(ResourceUpdateAction(
                 origin=ORIGIN,
-                form_id=current_f.id,
-                database_id=current_f.databaseId,
-                old_label=current_f.label,
-                new_label=desired_f.label,
+                resource_id=current_form.id,
+                database_id=current_form.databaseId,
+                old_label=current_form.label,
+                new_label=desired_form.label,
+                parent_id=desired_form.parentId,
+                resource_type=DatabaseTreeResourceType.FORM
             ))
-        fd_actions, fd_warnings = generate_field_changes(database_id, current_f.id, current_f.fields, desired_f.fields)
-        field_actions.extend(fd_actions)
-        warnings.extend(fd_warnings)
-        rc_actions, rc_warnings = generate_record_changes(
-            form_id=current_f.id,
-            current_records=current_f.records,
-            desired_records=desired_f.records
-        )
-        record_actions.extend(rc_actions)
-        warnings.extend(rc_warnings)
-    return f_actions, field_actions, record_actions, warnings
+        field_actions.extend(generate_field_changes(database_id, current_form.id, current_form.fields, desired_form.fields))
+        
+        # Identify read-only fields from the schema to avoid comparing them.
+        # We must also handle nested paths (e.g. CLUSTER.NAME where CLUSTER is reference and NAME is calculated)
+        # However, the changeset generator currently diffs codes directly.
+        # Let's collect ALL codes that should be ignored.
+        read_only_codes = set()
+        for f in desired_form.fields:
+            if f.type in ('calculated', 'serial'):
+                read_only_codes.add(f.code)
+        
+        record_actions.extend(generate_record_changes(
+            form_id=current_form.id,
+            current_records=current_form.records,
+            desired_records=desired_form.records,
+            fields_to_ignore=read_only_codes
+        ))
+        
+    return r_actions, field_actions, record_actions
 
 
 def generate_field_changes(
@@ -159,7 +216,7 @@ def generate_field_changes(
         form_id: str,
         current_fields: List[SchemaFieldDTO],
         desired_fields: List[SchemaFieldDTO]
-) -> Tuple[List[FieldAction], List[str]]:
+) -> List[FieldAction]:
     """
     Calculates the diff for Fields within a specific Form.
 
@@ -170,18 +227,16 @@ def generate_field_changes(
         desired_fields: List of desired fields for the form.
 
     Returns:
-        Tuple[List[FieldAction], List[str]]: A tuple containing field actions and warnings.
+        List[FieldAction]: A list of field actions.
     """
     actions: List[FieldAction] = []
-    warnings: List[str] = []
 
-    matches, deletes, creates, w = match_resources(
+    matches, deletes, creates = match_resources(
         current=current_fields,
         desired=desired_fields,
         id_getter=lambda f: f.id,
         fallback_key=lambda f: f.code or f.label,  # Use Code, fall back to Label
     )
-    warnings.extend(w)
     for field in deletes:
         actions.append(FieldDeleteAction(origin=ORIGIN, database_id=database_id, form_id=form_id, field_id=field.id))
     for field in creates:
@@ -189,10 +244,12 @@ def generate_field_changes(
             origin="reconciler",
             database_id=database_id,
             form_id=form_id,
+            field_id=field.id,
             **field.model_dump(exclude={'id'})
         ))
     for current_f, desired_f in matches:
-        if current_f.model_dump(exclude={'id'}) != desired_f.model_dump(exclude={'id'}):
+        # Custom comparison logic to ignore databaseId in range
+        if _fields_are_different(current_f, desired_f):
             actions.append(FieldUpdateAction(
                 origin="reconciler",
                 database_id=database_id,
@@ -201,14 +258,33 @@ def generate_field_changes(
                 old_field=current_f,
                 new_field=desired_f
             ))
-    return actions, warnings
+    return actions
+
+
+def _fields_are_different(f1: SchemaFieldDTO, f2: SchemaFieldDTO) -> bool:
+    """
+    Compares two fields while ignoring minor differences like databaseId in range items.
+    """
+    d1 = f1.model_dump(exclude={'id'})
+    d2 = f2.model_dump(exclude={'id'})
+
+    # Normalize range items by removing databaseId if present
+    for d in [d1, d2]:
+        tp = d.get('type_parameters')
+        if tp and tp.get('range'):
+            for r in tp['range']:
+                if 'databaseId' in r:
+                    del r['databaseId']
+
+    return d1 != d2
 
 
 def generate_record_changes(
         form_id: str,
         current_records: List[Dict[str, Any]],
-        desired_records: List[Dict[str, Any]]
-) -> Tuple[List[RecordAction], List[str]]:
+        desired_records: List[Dict[str, Any]],
+        fields_to_ignore: Optional[Set[str]] = None
+) -> List[RecordAction]:
     """
     Calculates the diff for Records within a specific Form, handling field-level updates.
 
@@ -216,53 +292,65 @@ def generate_record_changes(
         form_id: The ID of the form containing the records.
         current_records: List of existing records in the form.
         desired_records: List of desired records for the form.
+        fields_to_ignore: A set of field codes to exclude from comparison (e.g. calculated fields).
 
     Returns:
-        Tuple[List[RecordAction], List[str]]: A tuple containing record actions and warnings.
+        List[RecordAction]: A list of record actions.
     """
     actions: List[RecordAction] = []
-    warnings: List[str] = []
+    ignore_set = fields_to_ignore or set()
 
-    matches, deletes, creates, w = match_resources(
+    matches, deletes, creates = match_resources(
         current=current_records,
         desired=desired_records,
-        id_getter=lambda r: r.get("@id"),
+        id_getter=lambda r: str(r.get("@id")),
         # Records usually don't have a reliable fallback key like "label" unless
         # specifically defined. We disable fallback matching to avoid dangerous
         # data overwrites based on vague similarities.
         fallback_key=lambda r: "",
     )
-    warnings.extend(w)
 
     for rec in deletes:
         actions.append(RecordDeleteAction(
             origin=ORIGIN,
             form_id=form_id,
-            record_id=rec.get("@id"),
+            record_id=str(rec.get("@id")),
             parent_record_id=None
         ))
     for rec in creates:
+        # Filter out ignored fields and metadata from the creation payload
+        filtered_fields = {
+            k: v for k, v in rec.items() 
+            if k not in ignore_set and not k.startswith("@") and ".@" not in k
+        }
         actions.append(RecordCreateAction(
             origin=ORIGIN,
             form_id=form_id,
             record_id="",
             parent_record_id=None,
-            fields=rec
+            fields=filtered_fields
         ))
     for current_r, desired_r in matches:
         for field_code, desired_value in desired_r.items():
+            # Check if this field or its base part should be ignored.
+            # We must ignore field codes starting with @ (record metadata like @id, @lastEditTime)
+            # and nested metadata like CLUSTER.@id.
+            base_code = field_code.split('.')[0]
+            if field_code in ignore_set or base_code in ignore_set or field_code.startswith("@") or ".@" in field_code:
+                continue
+                
             current_value = current_r.get(field_code)
             if not _are_values_equal(current_value, desired_value):
                 actions.append(RecordUpdateAction(
                     origin=ORIGIN,
                     form_id=form_id,
-                    record_id=current_r.get("@id"),
+                    record_id=str(current_r.get("@id")),
                     parent_record_id=None,
                     field_code=field_code,
                     field_value=desired_value,
                     old_field_value=current_value
                 ))
-    return actions, warnings
+    return actions
 
 
 T = TypeVar("T")
@@ -284,7 +372,6 @@ def match_resources(
     List[Tuple[T, T]],
     List[T],
     List[T],
-    List[str]
 ]:
     """
     Match two collections of resources using a two-phase strategy.
@@ -309,14 +396,12 @@ def match_resources(
         matched: List of tuples (current, desired) for resources that were matched.
         deletes: Resources present in `current` but not matched.
         creates: Resources present in `desired` but not matched.
-        warnings: List of warnings encountered.
     """
     current_list: List[T] = list(current)
     desired_list: List[T] = list(desired)
     matched: List[Tuple[T, T]] = []
     matched_current_indices = set()
     matched_desired_indices = set()
-    warnings: List[str] = []
 
     # ---- Phase 1: Match by ID ----
     current_by_id: Dict[Identifier, int] = {}
@@ -360,22 +445,39 @@ def match_resources(
             desired_by_fallback[key].remove(desired_idx)
 
         elif len(candidate_indices) > 1:
-            warnings.append(f"Ambiguous fallback match for key '{key}'.")
+            logging.warning(f"Ambiguous fallback match for key '{key}'.")
 
     # Re-calculate unmatched based on indices
     final_deletes = [current_list[i] for i in range(len(current_list)) if i not in matched_current_indices]
     final_creates = [desired_list[i] for i in range(len(desired_list)) if i not in matched_desired_indices]
 
-    return matched, final_deletes, final_creates, warnings
+    return matched, final_deletes, final_creates
 
 
 def _are_values_equal(val1: Any, val2: Any) -> bool:
     """
     Custom equality check to handle ActivityInfo specific quirks
-    (e.g., None vs empty string, float vs int).
+    (e.g., None vs empty string, float vs int, references).
     """
     if val1 == val2:
         return True
+
+    # Handle ActivityInfo references: dict vs "formId:recordId" string
+    if isinstance(val1, dict) and isinstance(val2, str):
+        if "@id" in val1 and "formId" in val1:
+            if f"{val1['formId']}:{val1['@id']}" == val2:
+                return True
+        elif "@id" in val1:
+            if val1["@id"] == val2:
+                return True
+    
+    if isinstance(val1, str) and isinstance(val2, dict):
+        if "@id" in val2 and "formId" in val2:
+            if f"{val2['formId']}:{val2['@id']}" == val1:
+                return True
+        elif "@id" in val2:
+            if val2["@id"] == val1:
+                return True
 
     # normalize None and empty strings
     v1_norm = "" if val1 is None else val1

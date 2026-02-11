@@ -2,7 +2,7 @@ from typing import List, Optional, Dict, Any
 
 from pydantic import BaseModel, Field, ConfigDict
 
-from scripts.dtos import SchemaFieldDTO
+from scripts.dtos import SchemaFieldDTO, RecordUpdateDTO
 
 
 class OwnerRef(BaseModel):
@@ -41,6 +41,7 @@ class Resource(BaseModel):
     label: str
     type: str
     visibility: str
+    icon: Optional[str] = None
 
 
 class DatabaseRole(BaseModel):
@@ -128,5 +129,41 @@ class FormSchema(BaseModel):
     id: str
     schemaVersion: int
     databaseId: str
+    parentFormId: Optional[str] = None
     label: str
     elements: List[SchemaFieldDTO]
+
+
+class AddDatabaseDTO(BaseModel):
+    id: str
+    label: str
+    description: str
+
+
+class AddFormDTO(BaseModel):
+    class FormResource(BaseModel):
+        id: str
+        type: str
+        parentId: str
+        label: str
+        visibility: str
+
+    class FormClass(BaseModel):
+        id: str
+        label: str
+        schemaVersion: int
+        databaseId: str
+        parentFormId: Optional[str]
+        elements: List[SchemaFieldDTO]
+
+    formResource: FormResource
+    formClass: FormClass
+
+
+class UpdateDatabaseDTO(BaseModel):
+    resourceUpdates: List[Resource]
+    resourceDeletions: List[str]
+
+
+class UpdateRecordsDTO(BaseModel):
+    changes: List[RecordUpdateDTO]

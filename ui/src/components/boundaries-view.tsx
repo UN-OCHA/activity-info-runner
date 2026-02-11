@@ -40,6 +40,7 @@ import type {
   FieldDefinition,
   MaterializedBoundary,
   MaterializedDatabase,
+  MaterializedFolder,
   MaterializedForm,
 } from "../types";
 
@@ -90,7 +91,7 @@ type ViewMode = "fields" | "records";
 
 interface D3Node extends SimulationNodeDatum {
   id: string;
-  type: "db" | "form" | "field" | "record";
+  type: "db" | "form" | "field" | "record" | "folder";
   label: string;
   subTitle?: string;
 }
@@ -157,6 +158,33 @@ const makeFormNode = (
   };
 };
 
+const makeFolderNode = (
+  folder: MaterializedFolder,
+  allFolders: MaterializedFolder[],
+  allForms: MaterializedForm[],
+  expanded: Record<string, boolean>,
+  viewMode: ViewMode,
+  selectedId: string | null,
+): TreeNodeInfo => {
+  const nodeId = `folder:${folder.id}`;
+  const childFolders = allFolders.filter((f) => f.parentId === folder.id);
+  const childForms = allForms.filter((f) => f.parentId === folder.id);
+
+  return {
+    id: nodeId,
+    label: folder.label,
+    icon: "folder-close",
+    isExpanded: !!expanded[nodeId],
+    isSelected: nodeId === selectedId,
+    childNodes: [
+      ...childFolders.map((f) =>
+        makeFolderNode(f, allFolders, allForms, expanded, viewMode, selectedId),
+      ),
+      ...childForms.map((f) => makeFormNode(f, expanded, viewMode, selectedId)),
+    ],
+  };
+};
+
 const makeDatabaseNode = (
   db: MaterializedDatabase,
   expanded: Record<string, boolean>,
@@ -164,15 +192,36 @@ const makeDatabaseNode = (
   selectedId: string | null,
 ): TreeNodeInfo => {
   const nodeId = `db:${db.databaseId}`;
+  const formsById = new Map(db.forms.map((f) => [f.id, f]));
+  const foldersById = new Map(db.folders.map((f) => [f.id, f]));
+
+  const isRoot = (parentId: string | null) =>
+    !parentId || (!formsById.has(parentId) && !foldersById.has(parentId));
+
+  const rootFolders = db.folders.filter((f) => isRoot(f.parentId));
+  const rootForms = db.forms.filter((f) => isRoot(f.parentId));
+
   return {
     id: nodeId,
     label: db.label,
     icon: "database",
     isExpanded: !!expanded[nodeId],
     isSelected: nodeId === selectedId,
-    childNodes: db.forms.map((form) =>
-      makeFormNode(form, expanded, viewMode, selectedId),
-    ),
+    childNodes: [
+      ...rootFolders.map((folder) =>
+        makeFolderNode(
+          folder,
+          db.folders,
+          db.forms,
+          expanded,
+          viewMode,
+          selectedId,
+        ),
+      ),
+      ...rootForms.map((form) =>
+        makeFormNode(form, expanded, viewMode, selectedId),
+      ),
+    ],
   };
 };
 
@@ -197,12 +246,24 @@ function buildFlowFromBoundaries(
 
   boundaries.databases.forEach((db) => {
     const dbId = `db:${db.databaseId}`;
+    const formsById = new Map(db.forms.map((f) => [f.id, f]));
+    const foldersById = new Map(db.folders.map((f) => [f.id, f]));
+
     d3Nodes.push({
       id: dbId,
       type: "db",
       label: `DB: ${db.databaseId}`,
       x: 0,
       y: 0,
+    });
+
+    db.folders?.forEach((folder) => {
+      const folderId = `folder:${folder.id}`;
+      d3Nodes.push({
+        id: folderId,
+        type: "folder",
+        label: folder.label,
+      });
     });
 
     db.forms.forEach((form) => {
@@ -220,8 +281,6 @@ function buildFlowFromBoundaries(
         y: initialY,
       });
 
-      d3Links.push({ source: dbId, target: formId });
-
       if (viewMode === "fields") {
         form.fields.forEach((field) => {
           const fieldId = `field:${form.id}:${field.id}`;
@@ -233,7 +292,6 @@ function buildFlowFromBoundaries(
             y: initialY + (Math.random() * 50 - 25),
             subTitle: field.label,
           });
-          d3Links.push({ source: formId, target: fieldId });
         });
       } else {
         const allRecId = `records:${form.id}:all`;
@@ -244,9 +302,55 @@ function buildFlowFromBoundaries(
           x: initialX + (Math.random() * 50 - 25),
           y: initialY + (Math.random() * 50 - 25),
         });
-        d3Links.push({ source: formId, target: allRecId });
       }
       formIndex++;
+    });
+
+    // Links pass
+    const nodeIds = new Set(d3Nodes.map((n) => n.id));
+
+    db.folders?.forEach((folder) => {
+      const folderId = `folder:${folder.id}`;
+      let sourceId = dbId;
+      if (folder.parentId) {
+        if (foldersById.has(folder.parentId))
+          sourceId = `folder:${folder.parentId}`;
+        else if (formsById.has(folder.parentId))
+          sourceId = `form:${folder.parentId}`;
+      }
+
+      if (nodeIds.has(sourceId) && nodeIds.has(folderId)) {
+        d3Links.push({ source: sourceId, target: folderId });
+      }
+    });
+
+    db.forms.forEach((form) => {
+      const formId = `form:${form.id}`;
+      let sourceId = dbId;
+      if (form.parentId) {
+        if (foldersById.has(form.parentId))
+          sourceId = `folder:${form.parentId}`;
+        else if (formsById.has(form.parentId))
+          sourceId = `form:${form.parentId}`;
+      }
+
+      if (nodeIds.has(sourceId) && nodeIds.has(formId)) {
+        d3Links.push({ source: sourceId, target: formId });
+      }
+
+      if (viewMode === "fields") {
+        form.fields.forEach((field) => {
+          const fieldId = `field:${form.id}:${field.id}`;
+          if (nodeIds.has(formId) && nodeIds.has(fieldId)) {
+            d3Links.push({ source: formId, target: fieldId });
+          }
+        });
+      } else {
+        const allRecId = `records:${form.id}:all`;
+        if (nodeIds.has(formId) && nodeIds.has(allRecId)) {
+          d3Links.push({ source: formId, target: allRecId });
+        }
+      }
     });
   });
 
@@ -274,6 +378,7 @@ function buildFlowFromBoundaries(
         const node = d as D3Node;
         if (node.type === "db") return 200;
         if (node.type === "form") return 200;
+        if (node.type === "folder") return 150;
         const base = 60;
         const extra =
           node.label.length * 2 + ((node as any).subTitle?.length ?? 0) * 1.8;
@@ -290,6 +395,8 @@ function buildFlowFromBoundaries(
     switch (type) {
       case "db":
         return "database" as BlueprintIcons_16;
+      case "folder":
+        return "folder-close" as BlueprintIcons_16;
       case "form":
         return "application" as BlueprintIcons_16;
       case "field":
@@ -314,7 +421,9 @@ function buildFlowFromBoundaries(
           ? "#d9ecff"
           : node.type === "form"
             ? "#FFFFFF"
-            : "#F5F8FA",
+            : node.type === "folder"
+              ? "#FFF9E5"
+              : "#F5F8FA",
     },
     selected: false,
   }));
@@ -382,6 +491,20 @@ const InspectorContent = ({
           <PropertyRow label="DB ID" value={db.databaseId} />
           <PropertyRow label="Description" value={db.description} />
           <PropertyRow label="Forms" value={db.forms.length} />
+          <PropertyRow label="Folders" value={db.folders?.length ?? 0} />
+        </>
+      );
+    }
+
+    // Folder
+    if (type === "Folder") {
+      const folder = data as MaterializedFolder;
+      return (
+        <>
+          <PropertyRow label="ID" value={folder.id} />
+          <PropertyRow label="Label" value={folder.label} />
+          <PropertyRow label="DB Ref" value={folder.databaseId} />
+          <PropertyRow label="Parent" value={folder.parentId || "None"} />
         </>
       );
     }
@@ -478,6 +601,14 @@ function BoundariesFlowContent({
       return db ? { type: "Database", data: db } : null;
     }
 
+    if (selectedId.startsWith("folder:")) {
+      const folderId = selectedId.replace("folder:", "");
+      for (const db of boundaries.databases) {
+        const folder = db.folders?.find((f) => f.id === folderId);
+        if (folder) return { type: "Folder", data: folder };
+      }
+    }
+
     if (selectedId.startsWith("form:")) {
       const formId = selectedId.replace("form:", "");
       for (const db of boundaries.databases) {
@@ -528,9 +659,28 @@ function BoundariesFlowContent({
     const map = new Map<string, string>();
     boundaries.databases.forEach((db) => {
       const dbNodeId = `db:${db.databaseId}`;
+      const formsById = new Set(db.forms.map((f) => f.id));
+      const foldersById = new Set(db.folders?.map((f) => f.id) ?? []);
+
+      db.folders?.forEach((folder) => {
+        const folderNodeId = `folder:${folder.id}`;
+        let pId = dbNodeId;
+        if (folder.parentId) {
+          if (foldersById.has(folder.parentId))
+            pId = `folder:${folder.parentId}`;
+          else if (formsById.has(folder.parentId))
+            pId = `form:${folder.parentId}`;
+        }
+        map.set(folderNodeId, pId);
+      });
       db.forms.forEach((form) => {
         const formNodeId = `form:${form.id}`;
-        map.set(formNodeId, dbNodeId);
+        let pId = dbNodeId;
+        if (form.parentId) {
+          if (foldersById.has(form.parentId)) pId = `folder:${form.parentId}`;
+          else if (formsById.has(form.parentId)) pId = `form:${form.parentId}`;
+        }
+        map.set(formNodeId, pId);
         form.fields.forEach((field) => {
           const fieldNodeId = `field:${form.id}:${field.id}`;
           map.set(fieldNodeId, formNodeId);

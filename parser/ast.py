@@ -120,7 +120,7 @@ class BinaryOp(ExprNode):
 
 @dataclass(frozen=True)
 class UnaryOp(ExprNode):
-    """Represents a unary operation (e.g., logical NOT)."""
+    """Represents a unary operation (e.g. logical NOT)."""
     op: str
     operand: "Expr"
 
@@ -131,6 +131,9 @@ class UnaryOp(ExprNode):
         raise ValueError(f"Unknown unary operator: {self.op}")
 
     def __str__(self) -> str:
+        # Avoid extra parentheses if operand is an atom or function call
+        if isinstance(self.operand, (Identifier, Number, String, FunctionCall)):
+            return f"{self.op}{self.operand}"
         return f"{self.op}({self.operand})"
 
     def identifiers(self) -> Set[str]:
@@ -154,8 +157,8 @@ class Comparison(ExprNode):
         if self.op == "!=": return l != r
         if self.op == "<": return l < r
         if self.op == ">": return l > r
-        if self.op == "<=": return l <= r
         if self.op == ">=": return l >= r
+        if self.op == "<=": return l <= r
 
         raise ValueError(f"Unknown comparison operator: {self.op}")
 
@@ -173,6 +176,10 @@ class FunctionCall(ExprNode):
     """Represents a function call (e.g., SUM(a, b), IF(cond, true_val, false_val))."""
     name: str
     args: List["Expr"]
+
+    def __str__(self) -> str:
+        args_str = ", ".join(str(arg) for arg in self.args)
+        return f"{self.name}({args_str})"
 
     async def evaluate(self, resolver: IdentifierResolver) -> Any:
         func_name = self.name.upper()

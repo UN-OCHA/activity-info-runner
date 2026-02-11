@@ -1,51 +1,50 @@
 import json
-import os
 from functools import wraps
-from aiocache import Cache
-from aiocache.serializers import PickleSerializer
+from typing import Optional, Type, Any
+from pydantic import BaseModel
 
-cache = Cache(
-    Cache.REDIS,
-    endpoint=os.getenv("REDIS_HOST", "localhost"),
-    port=int(os.getenv("REDIS_PORT", 6379)),
-    namespace="activity_info",
-    ttl=3600,
-    serializer=PickleSerializer()
-)
-
-def auto_cache(ttl=3600, model=None):
+def instance_cache(model: Optional[Type[BaseModel]] = None):
+    """
+    Decorator for async methods that caches results in the instance (self._instance_cache).
+    This ensures caching works within the lifespan of the client instance (per-run),
+    but starts fresh when a new client is created (new run).
+    """
     def decorator(func):
         @wraps(func)
         async def wrapper(*args, **kwargs):
+            self = args[0]
+            # Initialize cache dict on the instance if it doesn't exist
+            if not hasattr(self, "_instance_cache"):
+                self._instance_cache = {}
+            
             bypass_cache = kwargs.pop("_bypass_cache", False)
+            
+            # Generate a cache key based on function name and arguments
+            # args[1:] skips 'self'
+            key_args = [str(a) for a in args[1:]]
+            key_kwargs = {k: str(v) for k, v in kwargs.items()}
+            cache_key = (
+                f"{func.__name__}:"
+                f"{json.dumps(key_args)}:"
+                f"{json.dumps(key_kwargs, sort_keys=True)}"
+            )
+
+            # 1. Check Cache
             if not bypass_cache:
-                key_args = [str(a) for a in args[1:]]  # skip self
-                key_kwargs = {k: str(v) for k, v in kwargs.items()}
-                cache_key = (
-                    f"{func.__name__}:"
-                    f"{json.dumps(key_args)}:"
-                    f"{json.dumps(key_kwargs, sort_keys=True)}"
-                )
-                result = await cache.get(cache_key)
-                if result is not None:
-                    if model:
-                        if isinstance(result, list):
-                            return [model.model_validate(x) for x in result]
-                        return model.model_validate(result)
+                if cache_key in self._instance_cache:
+                    result = self._instance_cache[cache_key]
+                    # We assume stored objects are immutable enough for this use case,
+                    # or that we want to return the exact same instance to save memory.
                     return result
+
+            # 2. Call Actual Function
             result = await func(*args, **kwargs)
+
+            # 3. Store in Cache
             if not bypass_cache:
-                if isinstance(result, list):
-                    result_to_cache = [
-                        x.model_dump() if hasattr(x, "model_dump") else x
-                        for x in result
-                    ]
-                elif hasattr(result, "model_dump"):
-                    result_to_cache = result.model_dump()
-                else:
-                    result_to_cache = result
-                await cache.set(cache_key, result_to_cache, ttl=ttl)
+                # Store the result directly (no need to serialize/deserialize for memory cache)
+                self._instance_cache[cache_key] = result
+            
             return result
         return wrapper
     return decorator
-

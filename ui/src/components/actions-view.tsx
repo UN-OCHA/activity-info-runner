@@ -13,10 +13,10 @@ import React from "react";
 import { Group, Panel } from "react-resizable-panels";
 import type { Changeset, MaterializedBoundary } from "../types";
 import {
-  databaseColumns,
-  formColumns,
   getFieldColumns,
   getRecordColumns,
+  getResourceColumns,
+  getDatabaseColumns,
 } from "./action-columns";
 import GenericTable from "./generic-table";
 
@@ -38,6 +38,14 @@ export default function ActionsView({
     () => getFieldColumns(materializedBoundary),
     [materializedBoundary],
   );
+  const resourceColumns = React.useMemo(
+    () => getResourceColumns(materializedBoundary),
+    [materializedBoundary],
+  );
+  const databaseColumns = React.useMemo(
+    () => getDatabaseColumns(materializedBoundary),
+    [materializedBoundary],
+  );
 
   const tabs = [
     {
@@ -49,12 +57,12 @@ export default function ActionsView({
       noun: "databases",
     },
     {
-      id: "form",
-      title: "Form",
+      id: "resource",
+      title: "Resource",
       icon: "form" as IconName,
-      data: changeset.form_actions,
-      columns: formColumns,
-      noun: "forms",
+      data: changeset.resource_actions,
+      columns: resourceColumns,
+      noun: "resources",
     },
     {
       id: "field",
@@ -118,7 +126,10 @@ export default function ActionsView({
                 />
               ) : (
                 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-                <GenericTable data={tab.data as any} columns={tab.columns as any} />
+                <GenericTable
+                  data={tab.data as any}
+                  columns={tab.columns as any}
+                />
               )
             }
           />

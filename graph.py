@@ -10,7 +10,8 @@ from api import ActivityInfoClient
 from api.client import BASE_URL
 from scripts.dtos import DatabaseTreeResourceType
 
-URI = "neo4j://localhost"
+URI = "neo4j+s://f6ea2c1e.databases.neo4j.io"
+AUTH = ("neo4j", "adHjQ9rIl3hVGlwepC-YnAzObngKR7GJfhKq9sp5TRY")
 PATH_RE = re.compile(r'\b[a-z0-9_]{3,}(?:\.[a-z0-9_]{3,})*\b', re.IGNORECASE)
 KEYWORDS = {"IF", "AND", "OR", "NOT", "ISBLANK", "ISNONBLANK", "VALUE", "TEXT", "CONCAT", "TEXTJOIN", "SEARCH",
             "COALESCE", "SUM", "MIN", "MAX", "AVG", "COUNT", "TODAY", "NOW", "DATE", "MONTH", "YEAR", "WEEKDAY", "ABS",
@@ -92,7 +93,7 @@ def resolve_path(path: List[str], fields_by_form: Dict[str, Dict[str, FieldDef]]
 
 async def main():
     load_dotenv()
-    driver = GraphDatabase.driver(URI)
+    driver = GraphDatabase.driver(URI, auth=AUTH)
     driver.verify_connectivity()
     client = ActivityInfoClient(BASE_URL, api_token=os.getenv("API_TOKEN"))
     tree = await client.api.get_database_tree("cay0dkxmkcry89w2")

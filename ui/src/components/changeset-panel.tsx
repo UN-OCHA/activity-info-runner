@@ -10,11 +10,11 @@ import {
   Tabs,
   type TabId,
 } from "@blueprintjs/core";
-import { useQuery } from "@tanstack/react-query";
+import {useMutation, useQuery} from "@tanstack/react-query";
 import { useId, useState } from "react";
 import type { PanelImperativeHandle } from "react-resizable-panels";
 import type { WorkflowRun } from "../types";
-import { API_BASE, titleCase } from "../utils";
+import {API_BASE, queryClient, titleCase, toaster} from "../utils";
 import ActionsTable from "./actions-view";
 import BoundariesView from "./boundaries-view";
 import LogsTable from "./logs-table";
@@ -36,6 +36,49 @@ export default function ChangesetPanel({
       return (await res.json()) as WorkflowRun;
     },
   });
+  const {mutate: delete_run, isPending: isDeleting} = useMutation({
+    mutationKey: ["delete", workflowId, runId],
+    mutationFn: async () => await fetch(`${API_BASE}/workflows/${workflowId}/${runId}`, {
+      method: "DELETE",
+    }),
+    onSuccess: async () => {
+      toaster.show({
+        intent: "success",
+        icon: "tick",
+        message: "Script run deleted successfully!",
+      })
+      await queryClient.invalidateQueries({
+        queryKey: ["workflows"]
+      })
+    },
+    onError: async error => {
+      toaster.show({
+        intent: "danger",
+        icon: "error",
+        message: error.message,
+      })
+    }
+  })
+  const {mutate: signal_run, isPending} = useMutation({
+    mutationKey: ["signal", workflowId, runId],
+    mutationFn: async () => await fetch(`${API_BASE}/workflows/${workflowId}/${runId}/signal?name=user_confirmation`, {
+      method: "POST",
+    }),
+    onSuccess: async () => {
+      toaster.show({
+        intent: "primary",
+        icon: "cloud-upload",
+        message: "Applying changes...",
+      })
+    },
+    onError: async error => {
+      toaster.show({
+        intent: "danger",
+        icon: "error",
+        message: error.message,
+      })
+    }
+  })
   const TABS_PARENT_ID = useId();
   const [selectedTabId, setSelectedTabId] = useState<TabId>("actions");
   const hasResults = data?.results?.changeset.field_actions !== undefined;
@@ -68,7 +111,7 @@ export default function ChangesetPanel({
                 title="Actions"
                 tagContent={
                   (data.results?.changeset.database_actions.length ?? 0) +
-                  (data.results?.changeset.form_actions.length ?? 0) +
+                  (data.results?.changeset.resource_actions.length ?? 0) +
                   (data.results?.changeset.field_actions.length ?? 0) +
                   (data.results?.changeset.record_actions.length ?? 0)
                 }
@@ -94,17 +137,19 @@ export default function ChangesetPanel({
               <Tab id="timings" title="Timings" icon="updated" />
             </Tabs>
             <ButtonGroup variant="outlined">
-              <Button text="Validate" intent="success" icon="cloud-tick" />
-              <Button text="Discard" intent="danger" icon="trash" />
+              {
+                data?.status !== "COMPLETED" && (
+                      <Button text="Validate" intent="success" icon="cloud-tick" onClick={() => signal_run()} loading={isPending}/>
+                  )
+              }
+              <Button text="Discard" intent="danger" icon="trash" onClick={() => delete_run()} loading={isDeleting}/>
             </ButtonGroup>
           </>
         )}
         <Button
           variant="minimal"
           icon={"collapse-all"}
-          onClick={() => {
-            panelRef?.isCollapsed() ? panelRef.expand() : panelRef?.collapse();
-          }}
+          onClick={() => panelRef?.isCollapsed() ? panelRef.expand() : panelRef?.collapse()}
         />
       </div>
       {hasResults ? (

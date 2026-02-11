@@ -2,11 +2,14 @@ export interface WorkflowRun {
   workflow_id: string;
   run_id: string;
   type: string;
-  status: "PENDING" | "RUNNING" | "COMPLETED" | "FAILED";
+  status: "PENDING" | "RUNNING" | "COMPLETED" | "FAILED" | "WAITING_FOR_USER_CONFIRMATION";
   start_time: string; // ISO datetime
   close_time: string | null;
 
-  params: string[];
+  params: {
+    database_ids: string[],
+    dry_dun: boolean
+  };
 
   results: {
     changeset: Changeset;
@@ -29,7 +32,7 @@ export interface WorkflowRun {
 export interface Changeset {
   database_actions: DatabaseAction[];
   field_actions: FieldAction[];
-  form_actions: FormAction[];
+  resource_actions: ResourceAction[];
   record_actions: RecordAction[];
 }
 
@@ -37,13 +40,19 @@ export interface DatabaseAction {
   TYPE: string;
   database_id: string;
   origin: string;
+  old_database?: MaterializedDatabase;
+  new_database?: MaterializedDatabase;
 }
 
-export interface FormAction {
+export interface ResourceAction {
   TYPE: string;
-  form_id: string;
-  form_name: string;
+  resource_id: string;
+  resource_type: "FORM" | "FOLDER";
+  label?: string;
+  old_label?: string;
+  new_label?: string;
   database_id: string;
+  parent_id: string | null;
   origin: string;
 }
 
@@ -97,7 +106,15 @@ export interface MaterializedDatabase {
   databaseId: string;
   description: string;
   forms: MaterializedForm[];
+  folders: MaterializedFolder[];
   label: string;
+}
+
+export interface MaterializedFolder {
+  id: string;
+  label: string;
+  databaseId: string;
+  parentId: string | null;
 }
 
 export interface MaterializedForm {
@@ -106,4 +123,19 @@ export interface MaterializedForm {
   databaseId: string;
   records: number;
   fields: FieldDefinition[];
+}
+
+export interface BlobRef {
+  ref_id: string;
+  path: string;
+  encoding: "pickle" | "json";
+}
+
+export interface SnapshotMetadata {
+  id: string;
+  database_id: string;
+  database_label: string;
+  timestamp: string;
+  blob_ref: BlobRef;
+  description: string | null;
 }

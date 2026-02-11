@@ -4,7 +4,7 @@ import type { JSX } from "react";
 import type {
   DatabaseAction,
   FieldAction,
-  FormAction,
+  ResourceAction,
   MaterializedBoundary,
   RecordAction,
 } from "../types";
@@ -143,95 +143,199 @@ function renderObjectWithDiff(
 }
 
 const dbColumnHelper = createColumnHelper<DatabaseAction>();
-export const databaseColumns = [
-  dbColumnHelper.accessor("TYPE", {
-    header: "Type",
-    cell: (info) => (
-      <Tag
-        minimal
-        className="font-bold"
-        intent={
-          info.getValue() == "UPDATE"
-            ? "warning"
-            : info.getValue() == "DELETE"
-              ? "danger"
-              : "success"
-        }
-      >
-        {info.getValue()}
-      </Tag>
-    ),
-  }),
+export const getDatabaseColumns = (
+  materializedBoundary?: MaterializedBoundary,
+) => {
+  const dbLookup = new Map<string, string>();
+  materializedBoundary?.databases.forEach((db) => {
+    dbLookup.set(db.databaseId, db.label || db.databaseId);
+  });
 
-  dbColumnHelper.accessor("database_id", {
-    header: "Database ID",
-    cell: (info) => (
-      <Link
-        href={`https://3w.humanitarianaction.info/app#database/${info.getValue()}`}
-        target="_blank"
-        className="flex flex-row justify-between items-center w-full"
-      >
-        {info.getValue()}
-        <Icon icon="share" size={10} />
-      </Link>
-    ),
-  }),
+  return [
+    dbColumnHelper.accessor("TYPE", {
+      header: "Type",
+      cell: (info) => (
+        <Tag
+          minimal
+          className="font-bold"
+          intent={
+            info.getValue() == "UPDATE"
+              ? "warning"
+              : info.getValue() == "DELETE"
+                ? "danger"
+                : "success"
+          }
+        >
+          {info.getValue()}
+        </Tag>
+      ),
+    }),
 
-  dbColumnHelper.accessor("origin", {
-    header: "Origin",
-    cell: (info) => <span className="text-gray-500">{info.getValue()}</span>,
-  }),
-];
+    dbColumnHelper.accessor("database_id", {
+      header: "Database",
+      cell: (info) => {
+        const dbId = info.getValue();
+        const dbName = dbLookup.get(dbId) || dbId;
+        return (
+          <Link
+            href={`https://3w.humanitarianaction.info/app#database/${dbId}`}
+            target="_blank"
+            className="flex flex-row justify-between items-center w-full"
+          >
+            {dbName}
+            <Icon icon="share" size={10} className="ml-1" />
+          </Link>
+        );
+      },
+    }),
 
-const formColumnHelper = createColumnHelper<FormAction>();
-export const formColumns = [
-  formColumnHelper.accessor("TYPE", {
-    header: "Type",
-    cell: (info) => (
-      <Tag
-        minimal
-        className="font-bold"
-        intent={
-          info.getValue() == "UPDATE"
-            ? "warning"
-            : info.getValue() == "DELETE"
-              ? "danger"
-              : "success"
-        }
-      >
-        {info.getValue()}
-      </Tag>
-    ),
-  }),
+    dbColumnHelper.display({
+      id: "diff",
+      header: "Database Changes",
+      cell: (info) => {
+        const { old_database, new_database, TYPE } = info.row.original;
+        if (TYPE !== "UPDATE" || !old_database || !new_database) return null;
 
-  formColumnHelper.accessor("form_id", {
-    header: "Form ID",
-    cell: (info) => (
-      <Link
-        href={`https://3w.humanitarianaction.info/app#form/${info.getValue()}`}
-        target="_blank"
-        className="flex flex-row justify-between items-center w-full"
-      >
-        {info.getValue()}
-        <Icon icon="share" size={10} />
-      </Link>
-    ),
-  }),
+        const oldData = {
+          label: old_database.label,
+          description: old_database.description,
+        };
+        const newData = {
+          label: new_database.label,
+          description: new_database.description,
+        };
+        const changedPaths = getChangedPaths(oldData, newData);
 
-  formColumnHelper.accessor("database_id", {
-    header: "Database ID",
-    cell: (info) => (
-      <Link
-        href={`https://3w.humanitarianaction.info/app#database/${info.getValue()}`}
-        target="_blank"
-        className="flex flex-row justify-between items-center w-full"
-      >
-        {info.getValue()}
-        <Icon icon="share" size={10} />
-      </Link>
-    ),
-  }),
-];
+        return (
+          <div className="flex flex-row gap-2 font-mono text-[10px]">
+            <div className="flex-1 bg-red-50 p-2 rounded border border-red-100">
+              {renderObjectWithDiff(oldData, "", changedPaths, "red")}
+            </div>
+            <div className="flex-1 bg-green-50 p-2 rounded border border-green-100">
+              {renderObjectWithDiff(newData, "", changedPaths, "green")}
+            </div>
+          </div>
+        );
+      },
+    }),
+  ];
+};
+
+const resourceColumnHelper = createColumnHelper<ResourceAction>();
+export const getResourceColumns = (
+  materializedBoundary?: MaterializedBoundary,
+) => {
+  const dbLookup = new Map<string, string>();
+  const resourceLookup = new Map<string, string>();
+
+  materializedBoundary?.databases.forEach((db) => {
+    dbLookup.set(db.databaseId, db.label || db.databaseId);
+
+    db.forms.forEach((form) => {
+      resourceLookup.set(form.id, form.label);
+    });
+    db.folders?.forEach((folder) => {
+      resourceLookup.set(folder.id, folder.label);
+    });
+  });
+  return [
+    resourceColumnHelper.accessor("TYPE", {
+      header: "Type",
+      cell: (info) => (
+        <Tag
+          minimal
+          className="font-bold"
+          intent={
+            info.getValue() == "UPDATE"
+              ? "warning"
+              : info.getValue() == "DELETE"
+                ? "danger"
+                : "success"
+          }
+        >
+          {info.getValue()}
+        </Tag>
+      ),
+    }),
+
+    resourceColumnHelper.accessor("resource_type", {
+      header: "Resource Type",
+      cell: (info) => (
+        <Tag minimal icon={info.getValue() === "FORM" ? "form" : "folder-close"}>
+          {info.getValue()}
+        </Tag>
+      ),
+    }),
+
+    resourceColumnHelper.accessor("database_id", {
+      header: "Database",
+      cell: (info) => {
+        const dbId = info.getValue();
+        const dbName = dbLookup.get(dbId) || dbId;
+        return (
+          <Link
+            href={`https://3w.humanitarianaction.info/app#database/${dbId}`}
+            target="_blank"
+            className="flex flex-row justify-between items-center w-full"
+          >
+            {dbName}
+            <Icon icon="share" size={10} className="ml-1" />
+          </Link>
+        );
+      },
+    }),
+
+    resourceColumnHelper.accessor("resource_id", {
+      header: "Resource",
+      cell: (info) => {
+        const resId = info.getValue();
+        const row = info.row.original;
+        const resName =
+          row.label || row.new_label || resourceLookup.get(resId) || resId;
+        const type = row.resource_type;
+
+        return (
+          <Link
+            href={
+              type === "FORM"
+                ? `https://3w.humanitarianaction.info/app#form/${resId}/design`
+                : `https://3w.humanitarianaction.info/app#database/${row.database_id}`
+            }
+            target="_blank"
+            className="flex flex-row justify-between items-center w-full"
+          >
+            {resName}
+            <Icon icon="share" size={10} className="ml-1" />
+          </Link>
+        );
+      },
+    }),
+
+    resourceColumnHelper.display({
+      id: "diff",
+      header: "Resource Changes",
+      cell: (info) => {
+        const { old_label, new_label, TYPE, parent_id } = info.row.original;
+        if (TYPE !== "UPDATE") return null;
+
+        const oldData = { label: old_label };
+        const newData = { label: new_label, parentId: parent_id };
+        const changedPaths = getChangedPaths(oldData, newData);
+
+        return (
+          <div className="flex flex-row gap-2 font-mono text-[10px]">
+            <div className="flex-1 bg-red-50 p-2 rounded border border-red-100">
+              {renderObjectWithDiff(oldData, "", changedPaths, "red")}
+            </div>
+            <div className="flex-1 bg-green-50 p-2 rounded border border-green-100">
+              {renderObjectWithDiff(newData, "", changedPaths, "green")}
+            </div>
+          </div>
+        );
+      },
+    }),
+  ];
+};
 
 const fieldColumnHelper = createColumnHelper<FieldAction>();
 export const getFieldColumns = (
@@ -339,9 +443,16 @@ export const getFieldColumns = (
         } = info.row.original;
 
         if (TYPE === "CREATE") {
+          const createdField = { ...info.row.original } as any;
+          delete createdField.TYPE;
+          delete createdField.origin;
+          delete createdField.database_id;
+          delete createdField.form_id;
+          delete createdField.field_id;
+
           return (
             <div className="bg-green-50 p-2 rounded border border-green-100 font-mono text-[10px]">
-              {renderObjectWithDiff(newField, "", new Set(), "green", true)}
+              {renderObjectWithDiff(createdField, "", new Set(), "green", true)}
             </div>
           );
         }
@@ -422,37 +533,58 @@ export const getRecordColumns = (
 
     recordColumnHelper.accessor("field_code", {
       header: "Field",
-      cell: (info) => (
-        <Link
-          href={`https://3w.humanitarianaction.info/app#form/${info.row.original.form_id}/design`}
-          target="_blank"
-          className="flex flex-row justify-between items-center w-full"
-        >
-          {info.getValue()}
-          <Icon icon="share" size={10} />
-        </Link>
-      ),
+      cell: (info) => {
+        if (info.row.original.TYPE === "CREATE") {
+          return <span className="text-gray-400 italic">All Fields</span>;
+        }
+        return (
+          <Link
+            href={`https://3w.humanitarianaction.info/app#form/${info.row.original.form_id}/design`}
+            target="_blank"
+            className="flex flex-row justify-between items-center w-full"
+          >
+            {info.getValue()}
+            <Icon icon="share" size={10} />
+          </Link>
+        );
+      },
     }),
 
     recordColumnHelper.accessor("record_id", {
       header: "Record ID",
-      cell: (info) => (
-        <Link
-          href={`https://3w.humanitarianaction.info/app#form/${info.row.original.form_id}/table:_id=${info.getValue()}`}
-          target="_blank"
-          className="flex flex-row justify-between items-center w-full"
-        >
-          {info.getValue()}
-          <Icon icon="share" size={10} />
-        </Link>
-      ),
+      cell: (info) => {
+        const val = info.getValue();
+        if (!val) {
+          return <span className="text-gray-400 italic">New Record</span>;
+        }
+        return (
+          <Link
+            href={`https://3w.humanitarianaction.info/app#form/${info.row.original.form_id}/table:_id=${val}`}
+            target="_blank"
+            className="flex flex-row justify-between items-center w-full"
+          >
+            {val}
+            <Icon icon="share" size={10} />
+          </Link>
+        );
+      },
     }),
 
     recordColumnHelper.accessor("field_value", {
       header: "New value",
-      cell: (info) => (
-        <span className="font-bold text-green-700">{info.getValue()}</span>
-      ),
+      cell: (info) => {
+        if (info.row.original.TYPE === "CREATE") {
+          const fields = (info.row.original as any).fields;
+          return (
+            <div className="bg-green-50 p-2 rounded border border-green-100 font-mono text-[10px]">
+              {renderObjectWithDiff(fields, "", new Set(), "green", true)}
+            </div>
+          );
+        }
+        return (
+          <span className="font-bold text-green-700">{info.getValue()}</span>
+        );
+      },
     }),
   ];
 };

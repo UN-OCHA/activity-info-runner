@@ -6,7 +6,7 @@ from dotenv import load_dotenv
 from temporalio.client import Client
 from temporalio.worker import Worker
 
-from scripts.scripts.all import get_scripts, get_activities
+from scripts.scripts.all import get_all_workflows, get_activities
 
 TASK_QUEUE = "air-queue"
 
@@ -22,7 +22,7 @@ async def main():
     worker = Worker(
         client,
         task_queue=TASK_QUEUE,
-        workflows=await get_scripts(),
+        workflows=await get_all_workflows(),
         activities=await get_activities(),
     )
     print("Worker started.")
